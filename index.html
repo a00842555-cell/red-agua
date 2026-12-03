@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Red de agua · red_agua_completo.py en el navegador</title>
+<style>
+:root{--bg:#f4f6fa;--c:#fff;--t:#1d2433;--m:#6b7489;--a:#2563eb;--l:#e3e8f0}
+@media(prefers-color-scheme:dark){:root{--bg:#10141c;--c:#181e2a;--t:#e6eaf2;--m:#8d97ad;--a:#6d9bff;--l:#2a3345}}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--t)}
+header{display:flex;gap:10px;align-items:center;padding:12px 18px;background:var(--c);border-bottom:1px solid var(--l);flex-wrap:wrap}
+h1{font-size:17px;margin:0 auto 0 0}h3{margin:14px 0 6px;font-size:12px;color:var(--m);text-transform:uppercase;letter-spacing:.05em}
+button,select,input{font:inherit;color:inherit}button{background:var(--c);border:1px solid var(--l);border-radius:8px;padding:6px 11px;cursor:pointer}
+button:hover{border-color:var(--a)}button.on{background:var(--a);color:#fff;border-color:var(--a)}
+main{display:grid;grid-template-columns:310px 1fr;gap:14px;padding:14px}@media(max-width:900px){main{grid-template-columns:1fr}}
+.card{background:var(--c);border:1px solid var(--l);border-radius:12px;padding:12px;min-width:0}
+#side{max-height:calc(100vh - 90px);overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:12.5px}td,th{padding:3px 4px;text-align:left;border-bottom:1px solid var(--l)}th{color:var(--m)}
+td input:not([type]),#side input:not([type]){width:100%;max-width:64px;padding:2px 4px;border:1px solid var(--l);border-radius:5px;background:var(--bg)}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px}.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px}
+.k{background:var(--bg);border-radius:10px;padding:8px 10px}.k b{display:block;font-size:19px}.k span{color:var(--m);font-size:12px}
+img{max-width:100%;border-radius:8px;background:#fff;margin-bottom:8px}pre{background:var(--bg);padding:12px;border-radius:8px;overflow:auto;font-size:12px;max-height:620px}
+#st{font-size:12.5px;color:var(--m);padding:6px 10px;background:var(--bg);border-radius:8px;margin-bottom:10px}#st.e{color:#e11d48}
+.badge{font-size:12px;padding:3px 9px;border-radius:99px;background:var(--bg);color:var(--m)}.err{color:#e11d48}
+</style></head><body>
+<header><h1>💧 Red de distribución de agua</h1><span class="badge">Motor: red_agua_completo.py · Pyodide</span>
+<button onclick="file.click()">📂 Cargar archivo</button><button onclick="load(EX)">Ejemplo</button><button onclick="exportar()">⬇ Exportar</button>
+<input type="file" id="file" hidden accept=".txt,.dat,.in,text/plain"></header>
+<main><aside class="card" id="side"></aside>
+<section class="card"><div id="st">Iniciando…</div>
+<div class="row"><label>Iteraciones de ruta <input id="it" type="number" value="40" min="0" max="300" style="width:70px" onchange="sched()"></label>
+<label><input type="checkbox" id="of" checked onchange="sched()"> Buscar mejor oficina nueva (lento)</label></div>
+<div class="kpis" id="kpis"></div><div class="row" id="scn"></div><div class="row" id="tabs"></div><div id="out"></div></section></main>
+
+<script type="text/plain" id="bridge">
+import sys, json, base64
+sys.path.insert(0, "/home/pyodide")
+import red_agua_completo as R   # <- tu archivo, sin modificar
+
+def _img(f):
+    try:
+        f("/tmp/p.png")
+        with open("/tmp/p.png", "rb") as fh:
+            return "data:image/png;base64," + base64.b64encode(fh.read()).decode()
+    except Exception:
+        return None
+
+def _analiza(net, iters, err, tag):
+    R.add_lengths(net)
+    res = R.sectorize(net)
+    far = R.farthest_nodes_by_sector(net, res)
+    flow = R.max_flow_by_sector(net, res, far)
+    ap = R.all_pairs_shortest(net)
+    ruta = None
+    try:
+        ruta = R.sampling_route(net, ap, net["office"], iters=iters)
+    except Exception as e:
+        err.append("Ruta " + tag + ": " + str(e))
+    return {"res": res, "farthest": far, "flow": flow, "ap": ap, "ruta": ruta}
+
+def _resumen(net, A):
+    return {"nodos": len(net["nodes"]), "aristas": len(net["edges"]),
+            "sectores": len(A["res"]["sectors"]), "cerradas": len(A["res"]["closed"]),
+            "largo": sum(e["len"] for e in net["edges"]),
+            "ruta": A["ruta"]["total"] if A["ruta"] else None,
+            "sect": [{"n": f["sector_num"], "fuente": f["source"], "nodos": len(A["res"]["sectors"][f["source"]]),
+                      "lejano": f["target"], "dist": f["distance"], "flujo": fl["max_flow"]}
+                     for f, fl in zip(A["farthest"], A["flow"])]}
+
+def run(text, iters, con_oficina):
+    R.two_office_plan.__defaults__ = (iters,)      # controla el costo de best_new_office
+    with open("/tmp/red.txt", "w", encoding="utf-8") as fh:
+        fh.write(text)
+    err = []
+    out = {"img": {}, "txt": {}, "sum": {}, "err": err}
+    img = out["img"]
+    net = R.read_network("/tmp/red.txt")
+    A = _analiza(net, iters, err, "(antes)")
+    t = R.format_output(net, A["res"], "Red (ANTES de agregar nodos nuevos)", A["farthest"], A["flow"])
+    if A["ruta"]:
+        t += "\n" + R.format_route(A["ruta"], "PUNTO 6: Recorrido para muestreo de calidad")
+    out["txt"]["antes"] = t
+    out["sum"]["antes"] = _resumen(net, A)
+    img["antes_red"] = _img(lambda p: R.plot_network(net, A["res"], p, "Antes"))
+    img["antes_sec"] = _img(lambda p: R.plot_sectors_farthest(net, A["res"], A["farthest"], p, "Antes"))
+    if A["ruta"]:
+        img["antes_ruta"] = _img(lambda p: R.plot_route(net, A["ruta"], p, "Antes"))
+
+    net2, new_edges = R.expand_network(net)
+    B = _analiza(net2, iters, err, "(después)")
+    t = R.format_output(net2, B["res"], "Red (DESPUÉS de agregar nodos nuevos)", B["farthest"], B["flow"])
+    if B["ruta"]:
+        t += "\n" + R.format_route(B["ruta"], "PUNTO 6: Recorrido para muestreo (red actualizada)")
+    out["sum"]["despues"] = _resumen(net2, B)
+    img["despues_red"] = _img(lambda p: R.plot_network(net2, B["res"], p, "Después"))
+    img["despues_sec"] = _img(lambda p: R.plot_sectors_farthest(net2, B["res"], B["farthest"], p, "Después"))
+    if B["ruta"]:
+        img["despues_ruta"] = _img(lambda p: R.plot_route(net2, B["ruta"], p, "Después"))
+    img["despues_exp"] = _img(lambda p: R.plot_expanded(net2, B["res"], new_edges, p, "Red"))
+
+    if con_oficina and A["ruta"] and B["ruta"]:
+        try:
+            prop = net2["new_office"]
+            if prop not in net2["nodes"] or prop == net2["office"]:
+                prop = next(n for n in net2["nodes"] if n != net2["office"])
+            ofi = R.best_new_office(net2, B["ap"], net2["office"], prop)
+            t += "\n" + R.format_expansion(net, net2, new_edges, A, B, A["ruta"], B["ruta"], ofi)
+            pr, be = ofi["proposed"], ofi["best"]
+            img["despues_ofi_prop"] = _img(lambda p: R.plot_two_offices(net2, pr, p, "Oficina nueva PROPUESTA (nodo %s)" % pr["o2"]))
+            if be["o2"] != pr["o2"]:
+                img["despues_ofi_mejor"] = _img(lambda p: R.plot_two_offices(net2, be, p, "MEJOR oficina nueva (nodo %s)" % be["o2"]))
+        except Exception as e:
+            err.append("Oficina nueva: " + str(e))
+    out["txt"]["despues"] = t
+    return json.dumps(out, default=str)
+</script>
+
+<script>
+const EX=`# Ejemplo: cuadrícula 4x3
+[NODES]
+1 0 0 1
+2 100 0 0
+3 200 0 0
+4 300 0 0
+5 0 100 0
+6 100 100 0
+7 200 100 1
+8 300 100 0
+9 0 200 0
+10 100 200 0
+11 200 200 0
+12 300 200 0
+[EDGES]
+1 2 10
+2 3 8
+3 4 12
+5 6 9
+6 7 7
+7 8 10
+9 10 11
+10 11 6
+11 12 9
+1 5 10
+2 6 8
+3 7 12
+4 8 9
+5 9 10
+6 10 7
+7 11 11
+8 12 8
+[OFFICE]
+6
+[NEW]
+150 150 8
+350 50 6
+[NEW OFFICE]
+13`;
+const WORKER=`importScripts("https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js");
+let py;
+onmessage=async e=>{const m=e.data;
+ try{
+  if(m.t=="init"){py=await loadPyodide({indexURL:"https://cdn.jsdelivr.net/pyodide/v0.26.4/full/"});
+   postMessage({t:"st",s:"Cargando matplotlib…"});await py.loadPackage("matplotlib");
+   py.FS.writeFile("/home/pyodide/red_agua_completo.py",m.code);py.runPython(m.bridge);postMessage({t:"ready"})}
+  else{py.globals.set("TXT",m.text);py.globals.set("IT",m.iters);py.globals.set("OFI",m.ofi);
+   postMessage({t:"res",r:JSON.parse(py.runPython("run(TXT,IT,OFI)"))})}
+ }catch(err){postMessage({t:"err",e:String(err.message||err).split("\\n").slice(-4).join("\\n")})}}`;
+const $=s=>document.querySelector(s),f=(v,d=2)=>v==null?'—':(+v).toFixed(d),idv=v=>/^-?\d+$/.test(v)?+v:v;
+let S={nodes:[],edges:[],office:null,nw:[],no:null},CODE='',R=null,sc='antes',tab='red',busy=0,pend=0,ready=0,tm;
+const wk=new Worker(URL.createObjectURL(new Blob([WORKER],{type:'text/javascript'})));
+const st=(s,e)=>{$('#st').textContent=s;$('#st').className=e?'e':''};
+wk.onmessage=e=>{const m=e.data;
+ if(m.t=='st')st(m.s);
+ if(m.t=='ready'){ready=1;go()}
+ if(m.t=='res'){busy=0;R=m.r;render();if(pend){pend=0;go()}else st('Listo · resultados calculados por red_agua_completo.py')}
+ if(m.t=='err'){busy=0;st('Error en Python: '+m.e,1);if(pend){pend=0;go()}}};
+function go(){if(!ready)return;if(busy){pend=1;return}busy=1;st('Calculando con red_agua_completo.py…');wk.postMessage({t:'run',text:ser(),iters:+$('#it').value||0,ofi:$('#of').checked})}
+function sched(){clearTimeout(tm);tm=setTimeout(go,600)}
+function parse(t){let sec=null,D={};
+ for(let l of t.split(/\r?\n/)){l=l.trim();if(!l||l[0]=='#')continue;
+  if(l[0]=='['){sec=l.split(']')[0].replace('[','').trim().toUpperCase();D[sec]=[];continue}
+  if(sec)D[sec].push(l.replace(/[,;]/g,' ').split(/\s+/))}
+ const al={OFFICES:'OFFICE','NEW NODES':'NEW','NEW NODE':'NEW',NODE:'NODES',EDGE:'EDGES'};for(const k in al)if(D[k])D[al[k]]=D[k];
+ if(!D.NODES||!D.EDGES)throw Error('Faltan las secciones [NODES] y [EDGES].');
+ const nodes=D.NODES.map(t=>({id:idv(t[0]),x:+t[1],y:+t[2],src:['1','true','t','yes','si'].includes((t[3]||'').toLowerCase())}));
+ return{nodes,edges:D.EDGES.map(t=>({u:idv(t[0]),v:idv(t[1]),cap:+t[2]})),office:D.OFFICE?idv(D.OFFICE[0][0]):nodes[0]?.id,
+  nw:(D.NEW||[]).map(t=>({x:+t[0],y:+t[1],d:+t[2]})),no:D['NEW OFFICE']?idv(D['NEW OFFICE'][0][0]):null}}
+function ser(){return`${S.nodes.length} ${S.edges.length}\n[NODES]\n${S.nodes.map(n=>[n.id,n.x,n.y,+n.src].join(' ')).join('\n')}\n[EDGES]\n${S.edges.map(e=>[e.u,e.v,e.cap].join(' ')).join('\n')}\n[OFFICE]\n${S.office}\n[NEW]\n${S.nw.map(w=>[w.x,w.y,w.d].join(' ')).join('\n')}\n`+(S.no!=null?`[NEW OFFICE]\n${S.no}\n`:'')}
+function exportar(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([ser()]));a.download='red_editada.txt';a.click()}
+function load(t){try{S=parse(t);side();sched()}catch(e){st(e.message,1)}}
+const tb=(h,r)=>`<table><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr>${r.map(x=>`<tr>${x.map(y=>`<td>${y}</td>`).join('')}</tr>`).join('')}</table>`;
+function side(){const v=x=>`<input value="${x}"`;
+ $('#side').innerHTML=`<h3>Oficina</h3><select data-a="off">${S.nodes.map(x=>`<option ${x.id===S.office?'selected':''}>${x.id}</option>`).join('')}</select>
+ <h3>Nodos</h3>${tb(['ID','x','y','Fuente',''],S.nodes.map((x,i)=>[x.id,`${v(x.x)} data-a="nx" data-i="${i}">`,`${v(x.y)} data-a="ny" data-i="${i}">`,`<input type="checkbox" data-a="src" data-i="${i}" ${x.src?'checked':''}>`,`<button data-a="dn" data-i="${i}">×</button>`]))}
+ <div class="row" style="margin-top:6px"><input id="nx" placeholder="x"><input id="ny" placeholder="y"><button data-a="an">+ Nodo</button></div>
+ <h3>Tuberías</h3>${tb(['Nodos','Capacidad',''],S.edges.map((e,i)=>[e.u+'–'+e.v,`${v(e.cap)} data-a="cap" data-i="${i}">`,`<button data-a="de" data-i="${i}">×</button>`]))}
+ <div class="row" style="margin-top:6px"><input id="eu" placeholder="A"><input id="ev" placeholder="B"><input id="ec" placeholder="Cap."><button data-a="ae">+ Tubería</button></div>
+ <h3>Nodos nuevos (expansión)</h3>${tb(['x','y','Diám.',''],S.nw.map((w,i)=>[`${v(w.x)} data-a="wx" data-i="${i}">`,`${v(w.y)} data-a="wy" data-i="${i}">`,`${v(w.d)} data-a="wd" data-i="${i}">`,`<button data-a="dw" data-i="${i}">×</button>`]))}
+ <div class="row" style="margin-top:6px"><button data-a="aw">+ Nodo nuevo</button></div>
+ <h3>Oficina nueva propuesta</h3><div class="row"><input ${S.no!=null?`value="${S.no}"`:''} data-a="no" placeholder="id del nodo"><small>(los nodos nuevos reciben id consecutivo)</small></div>`}
+const nid=id=>S.nodes.find(n=>String(n.id)==id)?.id;
+$('#side').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset,i=+d.i;
+ if(d.a=='dn'){const id=S.nodes[i].id;S.nodes.splice(i,1);S.edges=S.edges.filter(x=>x.u!==id&&x.v!==id);if(S.office===id)S.office=S.nodes[0]?.id}
+ else if(d.a=='de')S.edges.splice(i,1);else if(d.a=='dw')S.nw.splice(i,1);
+ else if(d.a=='aw')S.nw.push({x:Math.max(0,...S.nodes.map(n=>n.x))+50,y:S.nodes[0]?.y||0,d:8});
+ else if(d.a=='an'){const x=+$('#nx').value,y=+$('#ny').value;if($('#nx').value===''||$('#ny').value==='')return st('Escribe x e y del nodo.',1);
+  S.nodes.push({id:Math.max(0,...S.nodes.filter(n=>typeof n.id=='number').map(n=>n.id))+1,x,y,src:false})}
+ else if(d.a=='ae'){const u=nid($('#eu').value.trim()),v=nid($('#ev').value.trim());if(u===undefined||v===undefined||u===v)return st('Nodos inválidos para la tubería.',1);S.edges.push({u,v,cap:+$('#ec').value||10})}
+ else return;side();sched()});
+$('#side').addEventListener('change',e=>{const d=e.target.dataset,i=+d.i,v=e.target.value;
+ const m={nx:()=>S.nodes[i].x=+v,ny:()=>S.nodes[i].y=+v,src:()=>S.nodes[i].src=e.target.checked,cap:()=>S.edges[i].cap=Math.max(0,+v),wx:()=>S.nw[i].x=+v,wy:()=>S.nw[i].y=+v,wd:()=>S.nw[i].d=+v,off:()=>S.office=idv(v),no:()=>S.no=v===''?null:idv(v)};
+ if(m[d.a]){m[d.a]();sched()}});
+file.onchange=()=>file.files[0].text().then(load);
+document.addEventListener('dragover',e=>e.preventDefault());document.addEventListener('drop',e=>{e.preventDefault();e.dataTransfer.files[0].text().then(load)});
+$('#scn').onclick=e=>{if(e.target.dataset.s){sc=e.target.dataset.s;if(sc=='antes'&&['exp','ofi'].includes(tab))tab='red';render()}};
+$('#tabs').onclick=e=>{if(e.target.dataset.t){tab=e.target.dataset.t;render()}};
+function render(){
+ $('#scn').innerHTML=[['antes','Red original'],['despues','Con nodos nuevos']].map(t=>`<button data-s="${t[0]}" class="${sc==t[0]?'on':''}">${t[1]}</button>`).join('');
+ const T=[['red','Red'],['sec','Sectores'],['ruta','Recorrido'],...(sc=='despues'?[['exp','Red actualizada'],['ofi','Oficinas']]:[]),['txt','Texto de salida'],['code','Código Python']];
+ $('#tabs').innerHTML=T.map(t=>`<button data-t="${t[0]}" class="${tab==t[0]?'on':''}">${t[1]}</button>`).join('');
+ if(!R){$('#out').innerHTML='';return}
+ const s=R.sum[sc];
+ $('#kpis').innerHTML=[[s.nodos,'Nodos'],[s.aristas,'Tuberías'],[s.sectores,'Sectores'],[s.cerradas,'Tuberías cerradas'],[f(s.largo),'Longitud total'],[f(s.ruta),'Recorrido de muestreo']].map(k=>`<div class="k"><b>${k[0]}</b><span>${k[1]}</span></div>`).join('');
+ const im=k=>R.img[k]?`<img src="${R.img[k]}">`:'';
+ let h=R.err.length?`<p class="err">${R.err.join('<br>')}</p>`:'';
+ if(tab=='txt')h+=`<pre>${R.txt[sc].replace(/&/g,'&amp;').replace(/</g,'&lt;')}</pre>`;
+ else if(tab=='code')h+=`<pre>${CODE.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</pre>`;
+ else{h+=tab=='ofi'?im('despues_ofi_prop')+im('despues_ofi_mejor')||'<p>Activa “Buscar mejor oficina nueva”.</p>':(im(sc+'_'+tab)||'<p>Sin imagen para esta vista.</p>');
+  if(tab=='sec')h+=tb(['Sector','Fuente','Nodos','Más lejano','Distancia','Flujo máx.'],s.sect.map(z=>[z.n,z.fuente,z.nodos,z.lejano,f(z.dist),f(z.flujo)]))}
+ $('#out').innerHTML=h}
+fetch('red_agua_completo.py').then(r=>r.text()).then(c=>{CODE=c;st('Cargando Python (Pyodide)… la primera vez tarda unos segundos');
+ wk.postMessage({t:'init',code:c,bridge:$('#bridge').textContent})}).catch(()=>st('No se encontró red_agua_completo.py junto a index.html. Debe estar en la misma carpeta (y abrirse con un servidor, no con doble clic).',1));
+load(EX);
+</script></body></html>
